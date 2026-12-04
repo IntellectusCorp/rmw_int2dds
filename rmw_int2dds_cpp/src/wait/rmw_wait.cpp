@@ -296,6 +296,29 @@ event_is_triggered(const rmw_event_t * event)
   return ret == INT2DDS_RET_OK && (status_changes & target_mask) != 0;
 }
 
+/// Check only the rmw-side matched flag of an event (no core call)
+bool
+event_flag_is_set(const rmw_event_t * event)
+{
+#ifdef RMW_INT2DDS_HAS_MATCHED_EVENT
+  auto * event_data = static_cast<rmw_int2dds_cpp::EventData *>(event->data);
+  if (event_data == nullptr || event_data->is_publisher ||
+    event_data->event_type != RMW_EVENT_SUBSCRIPTION_MATCHED)
+  {
+    return false;
+  }
+  auto * sub_data = static_cast<rmw_int2dds_cpp::SubscriptionData *>(event_data->entity_data);
+  if (sub_data == nullptr) {
+    return false;
+  }
+  std::lock_guard<std::mutex> lock(sub_data->matched_mutex);
+  return sub_data->matched_changed;
+#else
+  (void)event;
+  return false;
+#endif
+}
+
 bool
 ensure_status_condition_mask(
   Int2DdsDataReader * datareader,
@@ -422,7 +445,8 @@ any_entity_ready(
   const rmw_guard_conditions_t * guard_conditions,
   const rmw_services_t * services,
   const rmw_clients_t * clients,
-  const rmw_events_t * events)
+  const rmw_events_t * events,
+  bool poll_event_status = true)
 {
   if (subscriptions != nullptr) {
     for (size_t i = 0; i < subscriptions->subscriber_count; ++i) {
@@ -474,9 +498,10 @@ any_entity_ready(
     for (size_t i = 0; i < events->event_count; ++i) {
       if (events->events[i] != nullptr) {
         auto * event = static_cast<rmw_event_t *>(events->events[i]);
-        if (event->implementation_identifier == rmw_int2dds_cpp::implementation_identifier &&
-          event_is_triggered(event))
-        {
+        if (event->implementation_identifier != rmw_int2dds_cpp::implementation_identifier) {
+          continue;
+        }
+        if (poll_event_status ? event_is_triggered(event) : event_flag_is_set(event)) {
           return true;
         }
       }
@@ -821,8 +846,11 @@ rmw_wait(
   // under load - this skips the attach/wait/detach round trip entirely, which
   // also avoids leaving a stale trigger flag behind on the wait set.
   const auto pre_scan_t0 = std::chrono::steady_clock::now();
-  const bool data_already_ready =
-    any_entity_ready(subscriptions, guard_conditions, services, clients, events);
+  // A blocking wait does not need the event status poll here: an event whose status is
+  // set keeps its attached condition triggered, so WaitSet::wait returns at once and the
+  // post-wait scan reports it. A zero-timeout call has no wait, so it polls everything.
+  const bool data_already_ready = any_entity_ready(
+    subscriptions, guard_conditions, services, clients, events, timeout_ns == 0);
   if (profile) {
     ready_elapsed_us = elapsed_us(pre_scan_t0, std::chrono::steady_clock::now());
   }
