@@ -957,7 +957,8 @@ rmw_create_subscription(
     node_data->subscriptions.push_back(sub_data->gid);
   }
 
-  // Listener starts with an empty mask; refreshed when user callbacks register
+  // Listener starts with only DATA_AVAILABLE, so messages that arrive before a
+  // new-message callback registers are counted; refreshed when callbacks register
   rmw_int2dds_cpp::refresh_subscription_listener(sub_data);
 
   // Notify graph-change waiters that this subscription was added.
@@ -1319,8 +1320,12 @@ rmw_subscription_set_on_new_message_callback(
     RMW_SET_ERROR_MSG("subscription data is null");
     return RMW_RET_ERROR;
   }
+  // A KEEP_LAST reader holds at most depth messages, so never report more than
+  // that as pending when the callback is registered.
+  const size_t backlog_limit =
+    sub_data->qos.history == RMW_QOS_POLICY_HISTORY_KEEP_LAST ? sub_data->qos.depth : 0;
   rmw_int2dds_cpp::set_callback_slot(
-    sub_data->listener_mutex, sub_data->new_message_slot, callback, user_data);
+    sub_data->listener_mutex, sub_data->new_message_slot, callback, user_data, backlog_limit);
   rmw_int2dds_cpp::refresh_subscription_listener(sub_data);
   return RMW_RET_OK;
 }
