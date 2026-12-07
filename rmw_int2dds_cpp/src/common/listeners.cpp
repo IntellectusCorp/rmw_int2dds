@@ -213,13 +213,18 @@ set_callback_slot(
   std::mutex & mutex,
   CallbackSlot & slot,
   rmw_event_callback_t callback,
-  const void * user_data)
+  const void * user_data,
+  size_t backlog_limit)
 {
   std::lock_guard<std::mutex> lock(mutex);
   slot.callback = callback;
   slot.user_data = user_data;
   if (callback != nullptr && slot.unread > 0) {
-    callback(user_data, slot.unread);
+    size_t backlog = slot.unread;
+    if (backlog_limit > 0 && backlog > backlog_limit) {
+      backlog = backlog_limit;
+    }
+    callback(user_data, backlog);
     slot.unread = 0;
   }
 }
@@ -264,12 +269,10 @@ refresh_subscription_listener(SubscriptionData * sub_data)
   if (sub_data == nullptr || sub_data->datareader == nullptr) {
     return;
   }
-  uint32_t mask = 0;
+  // DATA_AVAILABLE stays enabled with or without a callback (see listeners.hpp).
+  uint32_t mask = INT2DDS_STATUS_DATA_AVAILABLE;
   {
     std::lock_guard<std::mutex> lock(sub_data->listener_mutex);
-    if (sub_data->new_message_slot.callback != nullptr) {
-      mask |= INT2DDS_STATUS_DATA_AVAILABLE;
-    }
     if (sub_data->requested_deadline_missed_slot.callback != nullptr) {
       mask |= INT2DDS_STATUS_REQUESTED_DEADLINE_MISSED;
     }
