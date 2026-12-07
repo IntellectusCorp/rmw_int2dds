@@ -110,6 +110,7 @@ rmw_trigger_guard_condition(const rmw_guard_condition_t * guard_condition)
     RMW_SET_ERROR_MSG("failed to trigger guard condition");
     return RMW_RET_ERROR;
   }
+  rmw_int2dds_cpp::guard_waiters_notify(gc_data->guard_condition);
 
   return RMW_RET_OK;
 }

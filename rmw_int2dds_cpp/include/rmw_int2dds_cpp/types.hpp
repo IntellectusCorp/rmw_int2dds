@@ -277,6 +277,10 @@ struct WaitSetCachedEvent
 struct WaitSetData
 {
   Int2DdsWaitSet * waitset{nullptr};
+  // Private guard attached to waitset for the wait set's whole life. Raised by
+  // guard_waiters_notify when any guard this wait set waits on is triggered,
+  // and lowered by rmw_wait before each blocking wait (see waitset_registry.hpp).
+  Int2DdsGuardCondition * wake_guard{nullptr};
 
   // Guards the cached/attached state below against entity-destroy cache cleaning.
   std::mutex lock;

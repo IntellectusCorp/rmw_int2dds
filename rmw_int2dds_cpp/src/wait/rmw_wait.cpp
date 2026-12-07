@@ -583,6 +583,9 @@ ensure_guard_attached(
 
   if (int2dds_waitset_attach_guardcondition(ws_data->waitset, guard) == INT2DDS_RET_OK) {
     ws_data->attached_guards.emplace(guard, ws_data->attach_generation);
+    // The core guard calls back only the wait set that attached it last, so
+    // also register this wait set's wake guard for the guard's triggers.
+    rmw_int2dds_cpp::guard_waiter_add(guard, ws_data->wake_guard);
     return true;
   }
   return false;
@@ -608,6 +611,7 @@ detach_stale_attachments(rmw_int2dds_cpp::WaitSetData * ws_data)
 
   for (auto it = ws_data->attached_guards.begin(); it != ws_data->attached_guards.end(); ) {
     if (it->second != generation) {
+      rmw_int2dds_cpp::guard_waiter_remove(it->first, ws_data->wake_guard);
       int2dds_waitset_detach_guardcondition(ws_data->waitset, it->first);
       it = ws_data->attached_guards.erase(it);
     } else {
@@ -954,6 +958,11 @@ rmw_wait(
         ws_data->cache_busy = false;
       }
       ws_data->cache_cv.notify_all();
+
+      // Lower the wake guard before blocking. A guard raised before this point is
+      // still seen through the guard itself, which stays attached here; one raised
+      // after it raises the wake guard again and ends the wait.
+      (void)int2dds_guardcondition_set_trigger_value(ws_data->wake_guard, false);
 
       // waitset_wait_ex_ns was consolidated into wait_ex_ns, which returns the triggered
       // conditions; the scan below re-checks conditions itself, so free the sequence.
