@@ -27,8 +27,11 @@ namespace rmw_int2dds_cpp
 /// Re-register the int2dds listener for an entity with a mask derived from
 /// which user callbacks are currently registered. A DDS listener consumes the
 /// status change it handles, which would starve wait-set delivery, so a status
-/// bit is enabled only while a user callback (events-executor path) wants it;
-/// entities driven purely by wait sets keep an empty mask.
+/// bit is enabled only while a user callback (events-executor path) wants it.
+/// The one exception is a subscription's DATA_AVAILABLE: the reader raises that
+/// flag before any listener runs and the listener does not clear it, so it is
+/// always enabled. That lets the new-message slot count messages that arrive
+/// before a callback is registered, which the registration then reports.
 void refresh_publisher_listener(PublisherData * pub_data);
 void refresh_subscription_listener(SubscriptionData * sub_data);
 void refresh_service_listener(ServiceData * srv_data);
@@ -36,12 +39,14 @@ void refresh_client_listener(ClientData * cli_data);
 
 /// Store a user callback into a slot and flush the backlog (rmw semantics:
 /// occurrences that fired before registration are delivered immediately).
+/// A non-zero backlog_limit caps the flushed count.
 /// Callers must follow up with the matching refresh_*_listener().
 void set_callback_slot(
   std::mutex & mutex,
   CallbackSlot & slot,
   rmw_event_callback_t callback,
-  const void * user_data);
+  const void * user_data,
+  size_t backlog_limit = 0);
 
 }  // namespace rmw_int2dds_cpp
 
