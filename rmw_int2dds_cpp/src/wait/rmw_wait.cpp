@@ -771,6 +771,53 @@ stamp_desired_attachments(
   }
 }
 
+// True when rmw_wait left at least one entry set, i.e. something is reported ready.
+bool
+any_entry_left(
+  const rmw_subscriptions_t * subscriptions,
+  const rmw_guard_conditions_t * guard_conditions,
+  const rmw_services_t * services,
+  const rmw_clients_t * clients,
+  const rmw_events_t * events)
+{
+  if (subscriptions != nullptr) {
+    for (size_t i = 0; i < subscriptions->subscriber_count; ++i) {
+      if (subscriptions->subscribers[i] != nullptr) {
+        return true;
+      }
+    }
+  }
+  if (guard_conditions != nullptr) {
+    for (size_t i = 0; i < guard_conditions->guard_condition_count; ++i) {
+      if (guard_conditions->guard_conditions[i] != nullptr) {
+        return true;
+      }
+    }
+  }
+  if (services != nullptr) {
+    for (size_t i = 0; i < services->service_count; ++i) {
+      if (services->services[i] != nullptr) {
+        return true;
+      }
+    }
+  }
+  if (clients != nullptr) {
+    for (size_t i = 0; i < clients->client_count; ++i) {
+      if (clients->clients[i] != nullptr) {
+        return true;
+      }
+    }
+  }
+  if (events != nullptr) {
+    for (size_t i = 0; i < events->event_count; ++i) {
+      if (events->events[i] != nullptr) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 }  // namespace
 
 extern "C"
@@ -1061,6 +1108,15 @@ rmw_wait(
       elapsed_us(total_t0, std::chrono::steady_clock::now()), wait_ret);
   }
 
+  // A timed or polling wait that ends with nothing ready has timed out: the wake or
+  // the pre-wait scan saw state the scan above no longer reports, such as a trigger
+  // another wait set consumed or a status bit none of the passed entities wait for.
+  // An infinite wait cannot time out, so it keeps returning RMW_RET_OK here.
+  if (timeout_ns >= 0 &&
+    !any_entry_left(subscriptions, guard_conditions, services, clients, events))
+  {
+    return RMW_RET_TIMEOUT;
+  }
   return RMW_RET_OK;
 }
 
