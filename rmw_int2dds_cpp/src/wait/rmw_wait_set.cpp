@@ -23,6 +23,27 @@
 #include "rmw_int2dds_cpp/types.hpp"
 #include "waitset_registry.hpp"  // NOLINT(build/include_subdir)
 
+namespace
+{
+
+// Releases the core objects of a wait set that is not, or no longer, registered.
+void
+delete_wait_set_data(rmw_int2dds_cpp::WaitSetData * ws_data)
+{
+  if (ws_data->waitset != nullptr && ws_data->wake_guard != nullptr) {
+    (void)int2dds_waitset_detach_guardcondition(ws_data->waitset, ws_data->wake_guard);
+  }
+  if (ws_data->waitset != nullptr) {
+    int2dds_waitset_delete(ws_data->waitset);
+  }
+  if (ws_data->wake_guard != nullptr) {
+    int2dds_guardcondition_delete(ws_data->wake_guard);
+  }
+  delete ws_data;
+}
+
+}  // namespace
+
 extern "C"
 {
 rmw_wait_set_t *
@@ -52,11 +73,21 @@ rmw_create_wait_set(rmw_context_t * context, size_t max_conditions)
     return nullptr;
   }
 
+  // Private wake guard, attached for the wait set's whole life (see types.hpp).
+  ret = int2dds_guardcondition_new(&ws_data->wake_guard);
+  if (ret == INT2DDS_RET_OK) {
+    ret = int2dds_waitset_attach_guardcondition(ws_data->waitset, ws_data->wake_guard);
+  }
+  if (ret != INT2DDS_RET_OK) {
+    delete_wait_set_data(ws_data);
+    RMW_SET_ERROR_MSG("failed to create wait set wake guard");
+    return nullptr;
+  }
+
   // Allocate RMW wait set
   rmw_wait_set_t * wait_set = rmw_wait_set_allocate();
   if (wait_set == nullptr) {
-    int2dds_waitset_delete(ws_data->waitset);
-    delete ws_data;
+    delete_wait_set_data(ws_data);
     RMW_SET_ERROR_MSG("failed to allocate wait set");
     return nullptr;
   }
@@ -67,8 +98,7 @@ rmw_create_wait_set(rmw_context_t * context, size_t max_conditions)
   if (!rmw_int2dds_cpp::waitset_registry_add(ws_data)) {
     // Without a registry entry a later clean_caches could not see this wait set,
     // so fail creation instead of leaking an unregistered wait set.
-    int2dds_waitset_delete(ws_data->waitset);
-    delete ws_data;
+    delete_wait_set_data(ws_data);
     rmw_wait_set_free(wait_set);
     RMW_SET_ERROR_MSG("failed to register wait set");
     return nullptr;
@@ -98,10 +128,9 @@ rmw_destroy_wait_set(rmw_wait_set_t * wait_set)
     }
     rmw_int2dds_cpp::waitset_registry_remove(ws_data);
 
-    if (ws_data->waitset != nullptr) {
-      int2dds_waitset_delete(ws_data->waitset);
-    }
-    delete ws_data;
+    // waitset_detach_all above already took the wake guard out of every guard's
+    // waiter list, so no trigger can reach it while it is deleted here.
+    delete_wait_set_data(ws_data);
   }
 
   rmw_wait_set_free(wait_set);
