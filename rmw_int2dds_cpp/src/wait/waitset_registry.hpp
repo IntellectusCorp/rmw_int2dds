@@ -36,6 +36,15 @@ void waitset_registry_clean_caches();
 // access to ws_data, either by holding ws_data->lock or by having set inuse.
 void waitset_detach_all(WaitSetData * ws_data);
 
+// A core guard condition calls back only the wait set that attached it last,
+// so a guard waited on by two wait sets would wake just one of them. Every
+// wait set therefore owns a private wake guard, registered here against each
+// guard it waits on, and every place that raises a guard calls
+// guard_waiters_notify so all of those wait sets wake.
+void guard_waiter_add(Int2DdsGuardCondition * guard, Int2DdsGuardCondition * wake_guard);
+void guard_waiter_remove(Int2DdsGuardCondition * guard, Int2DdsGuardCondition * wake_guard);
+void guard_waiters_notify(Int2DdsGuardCondition * guard);
+
 }  // namespace rmw_int2dds_cpp
 
 #endif  // WAIT__WAITSET_REGISTRY_HPP_
