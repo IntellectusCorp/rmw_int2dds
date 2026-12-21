@@ -35,6 +35,12 @@
 #include "rosidl_runtime_c/service_type_support_struct.h"
 #include "rmw_dds_common/context.hpp"
 
+// ROS 2 Iron and newer expose matched events; stock Humble does not define the
+// RMW_EVENT_*_MATCHED enum values nor rmw/events_statuses/matched.h.
+#if __has_include("rmw/events_statuses/matched.h")
+#define RMW_INT2DDS_HAS_MATCHED_EVENT 1
+#endif
+
 // Forward declarations from int2dds FFI
 extern "C" {
 struct Int2DdsParticipantFactory;
@@ -77,6 +83,46 @@ struct CallbackSlot
   const void * user_data{nullptr};
   size_t unread{0};
 };
+
+/// State of one rmw event type on one publisher or subscription.
+///
+/// rmw_wait waits on an event through `guard`, never through the entity's
+/// StatusCondition: that condition is shared with the entity's data and its
+/// other events, so it would wake an event wait for statuses that are not this
+/// event's. The int2dds listener callback for the status is enabled when the
+/// first event of the type is initialized and stays enabled. It accumulates the
+/// status here and raises `guard`; rmw_take_event reports the status and lowers
+/// `guard`. Guarded by the owning entity's event_state_mutex.
+struct EventState
+{
+  // Created when the first event of the type is initialized, deleted with the entity.
+  Int2DdsGuardCondition * guard{nullptr};
+  // Trigger value of `guard`, written with it, so rmw_wait reads readiness
+  // without a lock or a core call.
+  std::atomic<bool> raised{false};
+  // A listener update is pending, so rmw_take_event reports the values below
+  // instead of reading the core status.
+  bool changed{false};
+  // Absolute counts from the latest listener update, and the deltas accumulated
+  // since the last take. LIVELINESS_CHANGED keeps alive_count in total_count and
+  // not_alive_count in current_count.
+  int32_t total_count{0};
+  int32_t total_count_change{0};
+  int32_t current_count{0};
+  int32_t current_count_change{0};
+  int32_t last_policy_id{0};
+  // rmw_event_set_callback registration.
+  rmw_event_callback_t callback{nullptr};
+  const void * user_data{nullptr};
+};
+
+// Event types the int2dds listener reports: publisher LIVELINESS_LOST,
+// OFFERED_DEADLINE_MISSED, OFFERED_QOS_INCOMPATIBLE, PUBLICATION_MATCHED;
+// subscription LIVELINESS_CHANGED, REQUESTED_DEADLINE_MISSED,
+// REQUESTED_QOS_INCOMPATIBLE, MESSAGE_LOST, SUBSCRIPTION_MATCHED. The
+// incompatible type events have no int2dds listener callback, so they are still
+// waited on through the entity's StatusCondition.
+constexpr size_t kListenerEventStates = 5;
 
 /// Context implementation data
 struct ContextData
@@ -164,27 +210,25 @@ struct PublisherData
   NodeData * node_data{nullptr};
   std::atomic<size_t> serialized_capacity_hint{0};
 
-  // Matched-event delivery bridge. The int2dds DataWriter listener (registered
-  // when a PUBLICATION_MATCHED rmw_event is created) runs on an int2dds thread,
-  // so all access is serialized through matched_mutex. matched_callback is the
-  // user rmw event callback; matched_unread holds occurrences that arrived
-  // before a callback was registered (flushed when one is set).
-  std::mutex matched_mutex;
-  rmw_event_callback_t matched_callback{nullptr};
-  const void * matched_user_data{nullptr};
-  size_t matched_unread{0};
-  // Highest matched total_count already accounted for (matched_mutex). Lets
-  // rmw_event_set_callback reconstruct the backlog of matches that occurred
-  // while no listener was active.
-  size_t matched_total_seen{0};
-
-  // Writer status-event delivery bridge (see CallbackSlot); fed by the
-  // combined int2dds DataWriter listener registered at creation.
-  std::mutex listener_mutex;
-  CallbackSlot offered_deadline_missed_slot;
-  CallbackSlot offered_incompatible_qos_slot;
-  CallbackSlot offered_incompatible_type_slot;
-  CallbackSlot liveliness_lost_slot;
+  // Event delivery (see EventState). event_state_mutex is taken by the int2dds
+  // listener callbacks, which the core can call while holding the writer's
+  // locks, so it is never held across a writer call (get_*_status,
+  // set_listener); that would invert the lock order.
+  std::mutex event_state_mutex;
+  std::array<EventState, kListenerEventStates> event_states;
+  // Matched subscription count from the matched listener, which is attached
+  // when the writer is created. The count query returns it instead of reading
+  // the core status, which would consume the matched event. It has its own
+  // mutex: a user event callback runs under event_state_mutex and may query
+  // the count from inside the callback.
+  std::mutex matched_count_mutex;
+  size_t matched_current{0};
+  // Listener status bits enabled by rmw_publisher_event_init, on top of
+  // PUBLICATION_MATCHED. Never cleared. listener_mask_mutex only serializes
+  // updates of the mask; listener callbacks never take it, so it may be held
+  // across int2dds_datawriter_set_listener.
+  std::mutex listener_mask_mutex;
+  uint32_t listener_event_mask{0};
 
   // EventData objects created by rmw_publisher_event_init for this
   // publisher. rcl/rclpy never call rmw_event_fini (measured: fini count 0), so
@@ -219,29 +263,34 @@ struct SubscriptionData
   // sample that came from this node's own publisher (see subscription_has_data).
   bool ignore_local_publications{false};
 
-  // Matched-event delivery bridge (see PublisherData::matched_mutex). Populated
-  // by the int2dds DataReader listener for SUBSCRIPTION_MATCHED events.
-  std::mutex matched_mutex;
-  rmw_event_callback_t matched_callback{nullptr};
-  const void * matched_user_data{nullptr};
-  size_t matched_unread{0};
-  // See PublisherData::matched_total_seen.
-  size_t matched_total_seen{0};
-  // RMW-internal matched-change flag (matched_mutex): set by the DataReader
-  // matched listener on every match/unmatch, cleared when the event is taken.
-  bool matched_changed{false};
+  // Event delivery, as in PublisherData (see EventState).
+  std::mutex event_state_mutex;
+  std::array<EventState, kListenerEventStates> event_states;
+  // Matched publisher count, as in PublisherData::matched_current.
+  std::mutex matched_count_mutex;
+  size_t matched_current{0};
+  // Listener status bits enabled by rmw_subscription_event_init, on top of
+  // DATA_AVAILABLE and SUBSCRIPTION_MATCHED. Never cleared. As in PublisherData.
+  std::mutex listener_mask_mutex;
+  uint32_t listener_event_mask{0};
 
-  // Data/status delivery bridge (see CallbackSlot); fed by the combined
-  // int2dds DataReader listener registered at creation. new_message_slot backs
-  // rmw_subscription_set_on_new_message_callback; the others back
-  // rmw_event_set_callback for the corresponding event types.
+  // Backs rmw_subscription_set_on_new_message_callback (see CallbackSlot); fed
+  // by the DATA_AVAILABLE listener callback.
   std::mutex listener_mutex;
   CallbackSlot new_message_slot;
-  CallbackSlot requested_deadline_missed_slot;
-  CallbackSlot requested_incompatible_qos_slot;
-  CallbackSlot requested_incompatible_type_slot;
-  CallbackSlot message_lost_slot;
-  CallbackSlot liveliness_changed_slot;
+
+  // Wake guards of the wait sets that have status_condition attached. The core
+  // condition calls back only the wait set that attached it last, and any detach
+  // clears that callback, so the DATA_AVAILABLE listener raises the wake guards
+  // of the other wait sets (see data_waiters_notify).
+  std::mutex data_waiters_mutex;
+  std::vector<Int2DdsGuardCondition *> data_waiters;
+  // Wake guard of the wait set the core condition calls back, or nullptr when
+  // that is not known.
+  Int2DdsGuardCondition * data_waiter_owner{nullptr};
+  // True when data_waiters holds a wake guard other than data_waiter_owner, so
+  // the listener can skip the lock in the common single wait set case.
+  std::atomic<bool> data_waiters_to_wake{false};
 
   // Reuse a receive buffer across takes to avoid per-message large allocations on
   // high-rate subscriptions. Access is serialized with take_buffer_mutex because
@@ -305,6 +354,9 @@ struct WaitSetData
   uint64_t attach_generation{0};
   std::unordered_map<Int2DdsStatusCondition *, uint64_t> attached_conditions;
   std::unordered_map<Int2DdsGuardCondition *, uint64_t> attached_guards;
+  // Subscriptions whose status_condition is in attached_conditions, so a detach
+  // takes this wait set's wake guard out of their data_waiters.
+  std::unordered_map<Int2DdsStatusCondition *, SubscriptionData *> attached_subscriptions;
 };
 
 /// Service implementation data
@@ -380,17 +432,6 @@ struct EventData
   // Can be publisher or subscription implementation data.
   void * entity_data{nullptr};
   bool is_publisher{false};
-
-  // Stored for rmw_event_set_callback support.
-  rmw_event_callback_t callback{nullptr};
-  const void * user_data{nullptr};
-
-  // Tracks unread occurrences for callback/event delivery bookkeeping.
-  std::atomic<size_t> unread_count{0};
-
-  // Used to derive matched-status deltas from count-based FFI getters.
-  size_t last_total_count{0};
-  size_t last_current_count{0};
 };
 
 // Free an EventData created by rmw_*_event_init. Used by rmw_event_fini

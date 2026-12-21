@@ -131,28 +131,6 @@ event_type_to_status_mask(rmw_event_type_t event_type)
   }
 }
 
-[[maybe_unused]] void
-populate_message_lost_status(
-  const Int2DdsSampleLostStatus & ffi_status,
-  size_t * last_total_count,
-  rmw_message_lost_status_t * status,
-  bool * changed)
-{
-  const size_t total_count = ffi_status.total_count > 0 ?
-    static_cast<size_t>(ffi_status.total_count) : 0u;
-  const size_t total_count_change = ffi_status.total_count_change > 0 ?
-    static_cast<size_t>(ffi_status.total_count_change) : 0u;
-
-  status->total_count = total_count;
-  status->total_count_change = total_count_change;
-  *changed = (total_count_change != 0) ||
-    (last_total_count != nullptr && *last_total_count != total_count);
-
-  if (last_total_count != nullptr) {
-    *last_total_count = total_count;
-  }
-}
-
 [[maybe_unused]] Int2DdsStatusCondition *
 ensure_publisher_status_condition(rmw_int2dds_cpp::PublisherData * pub_data)
 {
@@ -262,257 +240,418 @@ int2dds_qos_policy_to_rmw(Int2DdsQosPolicyId policy_id)
   }
 }
 
-rmw_ret_t
-take_publisher_event(
-  rmw_int2dds_cpp::EventData * event_data,
-  void * event_info,
-  bool * changed)
-{
-  *changed = false;
-  auto * pub_data = static_cast<rmw_int2dds_cpp::PublisherData *>(event_data->entity_data);
-  if (pub_data == nullptr || pub_data->datawriter == nullptr) {
-    RMW_SET_ERROR_MSG("publisher event data is null");
-    return RMW_RET_ERROR;
-  }
 
-  switch (event_data->event_type) {
+// Counts of a status read from the core, in EventState form.
+struct CoreCounts
+{
+  int32_t total_count{0};
+  int32_t total_count_change{0};
+  int32_t current_count{0};
+  int32_t current_count_change{0};
+  int32_t last_policy_id{0};
+};
+
+bool
+read_publisher_core_status(
+  rmw_int2dds_cpp::PublisherData * pub_data, rmw_event_type_t event_type, CoreCounts * out)
+{
+  switch (event_type) {
     case RMW_EVENT_LIVELINESS_LOST: {
-        auto * status = static_cast<rmw_liveliness_lost_status_t *>(event_info);
-        Int2DdsLivelinessLostStatus ffi_status{};
-        Int2DdsRet ret = int2dds_datawriter_get_liveliness_lost_status(
-          pub_data->datawriter,
-          &ffi_status);
-        if (ret != INT2DDS_RET_OK) {
-          RMW_SET_ERROR_MSG("failed to get liveliness lost status");
-          return RMW_RET_ERROR;
+        Int2DdsLivelinessLostStatus s{};
+        if (int2dds_datawriter_get_liveliness_lost_status(pub_data->datawriter, &s) !=
+          INT2DDS_RET_OK)
+        {
+          return false;
         }
-        status->total_count = ffi_status.total_count;
-        status->total_count_change = ffi_status.total_count_change;
-        *changed = (ffi_status.total_count_change != 0) ||
-          (event_data->last_total_count != static_cast<size_t>(ffi_status.total_count));
-        event_data->last_total_count = static_cast<size_t>(ffi_status.total_count);
-        return RMW_RET_OK;
+        out->total_count = s.total_count;
+        out->total_count_change = s.total_count_change;
+        return true;
       }
     case RMW_EVENT_OFFERED_DEADLINE_MISSED: {
-        auto * status = static_cast<rmw_offered_deadline_missed_status_t *>(event_info);
-        Int2DdsOfferedDeadlineMissedStatus ffi_status{};
-        Int2DdsRet ret = int2dds_datawriter_get_offered_deadline_missed_status(
-          pub_data->datawriter, &ffi_status);
-        if (ret != INT2DDS_RET_OK) {
-          RMW_SET_ERROR_MSG("failed to get offered deadline missed status");
-          return RMW_RET_ERROR;
+        Int2DdsOfferedDeadlineMissedStatus s{};
+        if (int2dds_datawriter_get_offered_deadline_missed_status(pub_data->datawriter, &s) !=
+          INT2DDS_RET_OK)
+        {
+          return false;
         }
-        status->total_count = ffi_status.total_count;
-        status->total_count_change = ffi_status.total_count_change;
-        *changed = (ffi_status.total_count_change != 0) ||
-          (event_data->last_total_count != static_cast<size_t>(ffi_status.total_count));
-        event_data->last_total_count = static_cast<size_t>(ffi_status.total_count);
-        return RMW_RET_OK;
+        out->total_count = s.total_count;
+        out->total_count_change = s.total_count_change;
+        return true;
       }
     case RMW_EVENT_OFFERED_QOS_INCOMPATIBLE: {
-        auto * status = static_cast<rmw_offered_qos_incompatible_event_status_t *>(event_info);
-        Int2DdsOfferedIncompatibleQosStatus ffi_status{};
-        Int2DdsRet ret = int2dds_datawriter_get_offered_incompatible_qos_status(
-          pub_data->datawriter, &ffi_status);
-        if (ret != INT2DDS_RET_OK) {
-          RMW_SET_ERROR_MSG("failed to get offered incompatible qos status");
-          return RMW_RET_ERROR;
+        Int2DdsOfferedIncompatibleQosStatus s{};
+        if (int2dds_datawriter_get_offered_incompatible_qos_status(pub_data->datawriter, &s) !=
+          INT2DDS_RET_OK)
+        {
+          return false;
         }
-        status->total_count = ffi_status.total_count;
-        status->total_count_change = ffi_status.total_count_change;
-        status->last_policy_kind = int2dds_qos_policy_to_rmw(ffi_status.last_policy_id);
-        *changed = (ffi_status.total_count_change != 0) ||
-          (event_data->last_total_count != static_cast<size_t>(ffi_status.total_count));
-        event_data->last_total_count = static_cast<size_t>(ffi_status.total_count);
-        return RMW_RET_OK;
+        out->total_count = s.total_count;
+        out->total_count_change = s.total_count_change;
+        out->last_policy_id = static_cast<int32_t>(s.last_policy_id);
+        return true;
       }
-#ifdef RMW_INT2DDS_HAS_INCOMPATIBLE_TYPE_EVENT
-    case RMW_EVENT_PUBLISHER_INCOMPATIBLE_TYPE: {
-        auto * status = static_cast<rmw_incompatible_type_status_t *>(event_info);
-        Int2DdsOfferedIncompatibleTypeStatus ffi_status{};
-        Int2DdsRet ret = int2dds_datawriter_get_offered_incompatible_type_status(
-          pub_data->datawriter, &ffi_status);
-        if (ret != INT2DDS_RET_OK) {
-          RMW_SET_ERROR_MSG("failed to get offered incompatible type status");
-          return RMW_RET_ERROR;
-        }
-        status->total_count = ffi_status.total_count;
-        status->total_count_change = ffi_status.total_count_change;
-        *changed = (ffi_status.total_count_change != 0) ||
-          (event_data->last_total_count != static_cast<size_t>(ffi_status.total_count));
-        event_data->last_total_count = static_cast<size_t>(ffi_status.total_count);
-        return RMW_RET_OK;
-      }
-#endif
 #ifdef RMW_INT2DDS_HAS_MATCHED_EVENT
     case RMW_EVENT_PUBLICATION_MATCHED: {
-        auto * status = static_cast<rmw_matched_status_t *>(event_info);
-        Int2DdsPublicationMatchedStatus matched_status = {};
-        Int2DdsRet ret = int2dds_datawriter_get_publication_matched_status(
-          pub_data->datawriter, &matched_status);
-        const int32_t total_count = matched_status.total_count;
-        const int32_t current_count = matched_status.current_count;
-        if (ret != INT2DDS_RET_OK) {
-          RMW_SET_ERROR_MSG("failed to get publication matched status");
-          return RMW_RET_ERROR;
+        Int2DdsPublicationMatchedStatus s{};
+        if (int2dds_datawriter_get_publication_matched_status(pub_data->datawriter, &s) !=
+          INT2DDS_RET_OK)
+        {
+          return false;
         }
-
-        const size_t total_count_sz = static_cast<size_t>(total_count);
-        const size_t current_count_sz = static_cast<size_t>(current_count);
-        const size_t prev_total = event_data->last_total_count;
-        const size_t prev_current = event_data->last_current_count;
-
-        status->total_count = total_count_sz;
-        status->total_count_change = total_count_sz >=
-          prev_total ? (total_count_sz - prev_total) : 0;
-        status->current_count = current_count_sz;
-        status->current_count_change =
-          static_cast<int32_t>(current_count) - static_cast<int32_t>(prev_current);
-
-        event_data->last_total_count = total_count_sz;
-        event_data->last_current_count = current_count_sz;
-        *changed = (status->total_count_change != 0) || (status->current_count_change != 0);
-        return RMW_RET_OK;
+        out->total_count = s.total_count;
+        out->total_count_change = s.total_count_change;
+        out->current_count = s.current_count;
+        out->current_count_change = s.current_count_change;
+        return true;
       }
 #endif
     default:
-      return RMW_RET_UNSUPPORTED;
+      return false;
   }
 }
 
-rmw_ret_t
-take_subscription_event(
-  rmw_int2dds_cpp::EventData * event_data,
-  void * event_info,
-  bool * changed)
+bool
+read_subscription_core_status(
+  rmw_int2dds_cpp::SubscriptionData * sub_data, rmw_event_type_t event_type, CoreCounts * out)
 {
-  *changed = false;
-  auto * sub_data = static_cast<rmw_int2dds_cpp::SubscriptionData *>(event_data->entity_data);
-  if (sub_data == nullptr || sub_data->datareader == nullptr) {
-    RMW_SET_ERROR_MSG("subscription event data is null");
-    return RMW_RET_ERROR;
-  }
-
-  switch (event_data->event_type) {
+  switch (event_type) {
     case RMW_EVENT_LIVELINESS_CHANGED: {
-        auto * status = static_cast<rmw_liveliness_changed_status_t *>(event_info);
-        Int2DdsLivelinessChangedStatus ffi_status{};
-        Int2DdsRet ret = int2dds_datareader_get_liveliness_changed_status(
-          sub_data->datareader, &ffi_status);
-        if (ret != INT2DDS_RET_OK) {
-          RMW_SET_ERROR_MSG("failed to get liveliness changed status");
-          return RMW_RET_ERROR;
+        Int2DdsLivelinessChangedStatus s{};
+        if (int2dds_datareader_get_liveliness_changed_status(sub_data->datareader, &s) !=
+          INT2DDS_RET_OK)
+        {
+          return false;
         }
-        status->alive_count = ffi_status.alive_count;
-        status->not_alive_count = ffi_status.not_alive_count;
-        status->alive_count_change = ffi_status.alive_count_change;
-        status->not_alive_count_change = ffi_status.not_alive_count_change;
-        *changed = (ffi_status.alive_count_change != 0) ||
-          (ffi_status.not_alive_count_change != 0) ||
-          (event_data->last_total_count != static_cast<size_t>(ffi_status.alive_count)) ||
-          (event_data->last_current_count != static_cast<size_t>(ffi_status.not_alive_count));
-        event_data->last_total_count = static_cast<size_t>(ffi_status.alive_count);
-        event_data->last_current_count = static_cast<size_t>(ffi_status.not_alive_count);
-        return RMW_RET_OK;
+        out->total_count = s.alive_count;
+        out->current_count = s.not_alive_count;
+        out->total_count_change = s.alive_count_change;
+        out->current_count_change = s.not_alive_count_change;
+        return true;
       }
     case RMW_EVENT_REQUESTED_DEADLINE_MISSED: {
-        auto * status = static_cast<rmw_requested_deadline_missed_status_t *>(event_info);
-        Int2DdsRequestedDeadlineMissedStatus ffi_status{};
-        Int2DdsRet ret = int2dds_datareader_get_requested_deadline_missed_status(
-          sub_data->datareader, &ffi_status);
-        if (ret != INT2DDS_RET_OK) {
-          RMW_SET_ERROR_MSG("failed to get requested deadline missed status");
-          return RMW_RET_ERROR;
+        Int2DdsRequestedDeadlineMissedStatus s{};
+        if (int2dds_datareader_get_requested_deadline_missed_status(sub_data->datareader, &s) !=
+          INT2DDS_RET_OK)
+        {
+          return false;
         }
-        status->total_count = ffi_status.total_count;
-        status->total_count_change = ffi_status.total_count_change;
-        *changed = (ffi_status.total_count_change != 0) ||
-          (event_data->last_total_count != static_cast<size_t>(ffi_status.total_count));
-        event_data->last_total_count = static_cast<size_t>(ffi_status.total_count);
-        return RMW_RET_OK;
+        out->total_count = s.total_count;
+        out->total_count_change = s.total_count_change;
+        return true;
       }
     case RMW_EVENT_REQUESTED_QOS_INCOMPATIBLE: {
-        auto * status = static_cast<rmw_requested_qos_incompatible_event_status_t *>(event_info);
-        Int2DdsRequestedIncompatibleQosStatus ffi_status{};
-        Int2DdsRet ret = int2dds_datareader_get_requested_incompatible_qos_status(
-          sub_data->datareader, &ffi_status);
-        if (ret != INT2DDS_RET_OK) {
-          RMW_SET_ERROR_MSG("failed to get requested incompatible qos status");
-          return RMW_RET_ERROR;
+        Int2DdsRequestedIncompatibleQosStatus s{};
+        if (int2dds_datareader_get_requested_incompatible_qos_status(sub_data->datareader, &s) !=
+          INT2DDS_RET_OK)
+        {
+          return false;
         }
-        status->total_count = ffi_status.total_count;
-        status->total_count_change = ffi_status.total_count_change;
-        status->last_policy_kind = int2dds_qos_policy_to_rmw(ffi_status.last_policy_id);
-        *changed = (ffi_status.total_count_change != 0) ||
-          (event_data->last_total_count != static_cast<size_t>(ffi_status.total_count));
-        event_data->last_total_count = static_cast<size_t>(ffi_status.total_count);
-        return RMW_RET_OK;
+        out->total_count = s.total_count;
+        out->total_count_change = s.total_count_change;
+        out->last_policy_id = static_cast<int32_t>(s.last_policy_id);
+        return true;
       }
-#ifdef RMW_INT2DDS_HAS_INCOMPATIBLE_TYPE_EVENT
-    case RMW_EVENT_SUBSCRIPTION_INCOMPATIBLE_TYPE: {
-        auto * status = static_cast<rmw_incompatible_type_status_t *>(event_info);
-        Int2DdsRequestedIncompatibleTypeStatus ffi_status{};
-        Int2DdsRet ret = int2dds_datareader_get_requested_incompatible_type_status(
-          sub_data->datareader, &ffi_status);
-        if (ret != INT2DDS_RET_OK) {
-          RMW_SET_ERROR_MSG("failed to get requested incompatible type status");
-          return RMW_RET_ERROR;
-        }
-        status->total_count = ffi_status.total_count;
-        status->total_count_change = ffi_status.total_count_change;
-        *changed = (ffi_status.total_count_change != 0) ||
-          (event_data->last_total_count != static_cast<size_t>(ffi_status.total_count));
-        event_data->last_total_count = static_cast<size_t>(ffi_status.total_count);
-        return RMW_RET_OK;
-      }
-#endif
     case RMW_EVENT_MESSAGE_LOST: {
-        auto * status = static_cast<rmw_message_lost_status_t *>(event_info);
-        Int2DdsSampleLostStatus ffi_status{};
-        Int2DdsRet ret = int2dds_datareader_get_sample_lost_status(
-          sub_data->datareader, &ffi_status);
-        if (ret != INT2DDS_RET_OK) {
-          RMW_SET_ERROR_MSG("failed to get sample lost status");
-          return RMW_RET_ERROR;
+        Int2DdsSampleLostStatus s{};
+        if (int2dds_datareader_get_sample_lost_status(sub_data->datareader, &s) !=
+          INT2DDS_RET_OK)
+        {
+          return false;
         }
-        populate_message_lost_status(
-          ffi_status, &event_data->last_total_count, status, changed);
-        return RMW_RET_OK;
+        out->total_count = s.total_count;
+        out->total_count_change = s.total_count_change;
+        return true;
       }
 #ifdef RMW_INT2DDS_HAS_MATCHED_EVENT
     case RMW_EVENT_SUBSCRIPTION_MATCHED: {
-        auto * status = static_cast<rmw_matched_status_t *>(event_info);
-        Int2DdsSubscriptionMatchedStatus matched_status = {};
-        Int2DdsRet ret = int2dds_datareader_get_subscription_matched_status(
-          sub_data->datareader, &matched_status);
-        const int32_t total_count = matched_status.total_count;
-        const int32_t current_count = matched_status.current_count;
-        if (ret != INT2DDS_RET_OK) {
-          RMW_SET_ERROR_MSG("failed to get subscription matched status");
-          return RMW_RET_ERROR;
+        Int2DdsSubscriptionMatchedStatus s{};
+        if (int2dds_datareader_get_subscription_matched_status(sub_data->datareader, &s) !=
+          INT2DDS_RET_OK)
+        {
+          return false;
         }
-
-        const size_t total_count_sz = static_cast<size_t>(total_count);
-        const size_t current_count_sz = static_cast<size_t>(current_count);
-        const size_t prev_total = event_data->last_total_count;
-        const size_t prev_current = event_data->last_current_count;
-
-        status->total_count = total_count_sz;
-        status->total_count_change = total_count_sz >=
-          prev_total ? (total_count_sz - prev_total) : 0;
-        status->current_count = current_count_sz;
-        status->current_count_change =
-          static_cast<int32_t>(current_count) - static_cast<int32_t>(prev_current);
-
-        event_data->last_total_count = total_count_sz;
-        event_data->last_current_count = current_count_sz;
-        *changed = (status->total_count_change != 0) || (status->current_count_change != 0);
-        return RMW_RET_OK;
+        out->total_count = s.total_count;
+        out->total_count_change = s.total_count_change;
+        out->current_count = s.current_count;
+        out->current_count_change = s.current_count_change;
+        return true;
       }
 #endif
     default:
-      return RMW_RET_UNSUPPORTED;
+      return false;
   }
+}
+
+bool
+read_core_status(
+  const rmw_int2dds_cpp::EventData * event_data, CoreCounts * out)
+{
+  if (event_data->is_publisher) {
+    auto * pub_data = static_cast<rmw_int2dds_cpp::PublisherData *>(event_data->entity_data);
+    return pub_data->datawriter != nullptr &&
+           read_publisher_core_status(pub_data, event_data->event_type, out);
+  }
+  auto * sub_data = static_cast<rmw_int2dds_cpp::SubscriptionData *>(event_data->entity_data);
+  return sub_data->datareader != nullptr &&
+         read_subscription_core_status(sub_data, event_data->event_type, out);
+}
+
+bool
+is_matched_event(rmw_event_type_t event_type)
+{
+#ifdef RMW_INT2DDS_HAS_MATCHED_EVENT
+  return event_type == RMW_EVENT_PUBLICATION_MATCHED ||
+         event_type == RMW_EVENT_SUBSCRIPTION_MATCHED;
+#else
+  (void)event_type;
+  return false;
+#endif
+}
+
+void
+adopt_core_counts(rmw_int2dds_cpp::EventState & state, const CoreCounts & counts)
+{
+  state.total_count = counts.total_count;
+  state.total_count_change = counts.total_count_change;
+  state.current_count = counts.current_count;
+  state.current_count_change = counts.current_count_change;
+  state.last_policy_id = counts.last_policy_id;
+}
+
+// Copy an event state into the rmw status struct of its type.
+void
+report_event_state(
+  rmw_event_type_t event_type, const rmw_int2dds_cpp::EventState & state, void * event_info)
+{
+  switch (event_type) {
+    case RMW_EVENT_LIVELINESS_LOST: {
+        auto * status = static_cast<rmw_liveliness_lost_status_t *>(event_info);
+        status->total_count = state.total_count;
+        status->total_count_change = state.total_count_change;
+        break;
+      }
+    case RMW_EVENT_OFFERED_DEADLINE_MISSED: {
+        auto * status = static_cast<rmw_offered_deadline_missed_status_t *>(event_info);
+        status->total_count = state.total_count;
+        status->total_count_change = state.total_count_change;
+        break;
+      }
+    case RMW_EVENT_REQUESTED_DEADLINE_MISSED: {
+        auto * status = static_cast<rmw_requested_deadline_missed_status_t *>(event_info);
+        status->total_count = state.total_count;
+        status->total_count_change = state.total_count_change;
+        break;
+      }
+    case RMW_EVENT_OFFERED_QOS_INCOMPATIBLE:
+    case RMW_EVENT_REQUESTED_QOS_INCOMPATIBLE: {
+        // Both rmw status types are rmw_qos_incompatible_event_status_t.
+        auto * status = static_cast<rmw_qos_incompatible_event_status_t *>(event_info);
+        status->total_count = state.total_count;
+        status->total_count_change = state.total_count_change;
+        status->last_policy_kind =
+          int2dds_qos_policy_to_rmw(static_cast<Int2DdsQosPolicyId>(state.last_policy_id));
+        break;
+      }
+    case RMW_EVENT_MESSAGE_LOST: {
+        auto * status = static_cast<rmw_message_lost_status_t *>(event_info);
+        status->total_count = state.total_count > 0 ? static_cast<size_t>(state.total_count) : 0u;
+        status->total_count_change =
+          state.total_count_change > 0 ? static_cast<size_t>(state.total_count_change) : 0u;
+        break;
+      }
+    case RMW_EVENT_LIVELINESS_CHANGED: {
+        auto * status = static_cast<rmw_liveliness_changed_status_t *>(event_info);
+        status->alive_count = state.total_count;
+        status->not_alive_count = state.current_count;
+        status->alive_count_change = state.total_count_change;
+        status->not_alive_count_change = state.current_count_change;
+        break;
+      }
+    default:
+      break;
+  }
+}
+
+template<typename EntityData>
+rmw_ret_t
+take_listener_event(
+  const rmw_int2dds_cpp::EventData * event_data, EntityData * data, void * event_info)
+{
+  const rmw_event_type_t event_type = event_data->event_type;
+  rmw_int2dds_cpp::EventState & state =
+    data->event_states[rmw_int2dds_cpp::listener_event_index(event_type)];
+
+  // The core can call the listener, which takes event_state_mutex, while holding
+  // the entity's locks, and get_*_status takes those locks. So the lock is
+  // released around every core status read; a value a listener delivered in that
+  // window is kept.
+  std::unique_lock<std::mutex> lock(data->event_state_mutex);
+
+  if (is_matched_event(event_type)) {
+#ifdef RMW_INT2DDS_HAS_MATCHED_EVENT
+    lock.unlock();
+    CoreCounts current;
+    const bool read_ok = read_core_status(event_data, &current);
+    lock.lock();
+    if (!read_ok) {
+      RMW_SET_ERROR_MSG("failed to get matched status");
+      return RMW_RET_ERROR;
+    }
+    // The matched listener is always enabled and the core clears the status
+    // change after calling it, so the change is what the listener accumulated.
+    auto * status = static_cast<rmw_matched_status_t *>(event_info);
+    int32_t total_count_change = current.total_count_change;
+    int32_t current_count_change = current.current_count_change;
+    if (state.changed) {
+      total_count_change += state.total_count_change;
+      current_count_change += state.current_count_change;
+      state.changed = false;
+    }
+    status->total_count = current.total_count > 0 ? static_cast<size_t>(current.total_count) : 0u;
+    status->total_count_change =
+      total_count_change > 0 ? static_cast<size_t>(total_count_change) : 0u;
+    status->current_count =
+      current.current_count > 0 ? static_cast<size_t>(current.current_count) : 0u;
+    status->current_count_change = current_count_change;
+    state.total_count_change = 0;
+    state.current_count_change = 0;
+#endif
+  } else {
+    if (state.changed) {
+      state.changed = false;
+    } else {
+      // No listener update since the last take: report the core status, which
+      // holds a status raised before the listener callback was enabled.
+      lock.unlock();
+      CoreCounts current;
+      const bool read_ok = read_core_status(event_data, &current);
+      lock.lock();
+      if (!read_ok) {
+        RMW_SET_ERROR_MSG("failed to get event status");
+        return RMW_RET_ERROR;
+      }
+      if (!state.changed) {
+        adopt_core_counts(state, current);
+      }
+      state.changed = false;
+    }
+    report_event_state(event_type, state, event_info);
+    state.total_count_change = 0;
+    state.current_count_change = 0;
+  }
+
+  rmw_int2dds_cpp::lower_event_guard(state);
+  return RMW_RET_OK;
+}
+
+// The incompatible type events have no int2dds listener callback, so they are
+// read straight from the core status.
+rmw_ret_t
+take_incompatible_type_event(const rmw_int2dds_cpp::EventData * event_data, void * event_info)
+{
+#ifdef RMW_INT2DDS_HAS_INCOMPATIBLE_TYPE_EVENT
+  auto * status = static_cast<rmw_incompatible_type_status_t *>(event_info);
+  if (event_data->is_publisher) {
+    auto * pub_data = static_cast<rmw_int2dds_cpp::PublisherData *>(event_data->entity_data);
+    Int2DdsOfferedIncompatibleTypeStatus s{};
+    if (pub_data->datawriter == nullptr ||
+      int2dds_datawriter_get_offered_incompatible_type_status(pub_data->datawriter, &s) !=
+      INT2DDS_RET_OK)
+    {
+      RMW_SET_ERROR_MSG("failed to get offered incompatible type status");
+      return RMW_RET_ERROR;
+    }
+    status->total_count = s.total_count;
+    status->total_count_change = s.total_count_change;
+    return RMW_RET_OK;
+  }
+  auto * sub_data = static_cast<rmw_int2dds_cpp::SubscriptionData *>(event_data->entity_data);
+  Int2DdsRequestedIncompatibleTypeStatus s{};
+  if (sub_data->datareader == nullptr ||
+    int2dds_datareader_get_requested_incompatible_type_status(sub_data->datareader, &s) !=
+    INT2DDS_RET_OK)
+  {
+    RMW_SET_ERROR_MSG("failed to get requested incompatible type status");
+    return RMW_RET_ERROR;
+  }
+  status->total_count = s.total_count;
+  status->total_count_change = s.total_count_change;
+  return RMW_RET_OK;
+#else
+  (void)event_data;
+  (void)event_info;
+  RMW_SET_ERROR_MSG("incompatible type events are not supported");
+  return RMW_RET_UNSUPPORTED;
+#endif
+}
+
+// rmw_event_set_callback for an event the listener reports: hand the changes
+// accumulated so far to the new callback, then let the listener call it for
+// every later occurrence. The listener callback itself stays enabled either
+// way, because the event guard rmw_wait waits on is raised by it.
+template<typename EntityData>
+void
+set_listener_event_callback(
+  const rmw_int2dds_cpp::EventData * event_data, EntityData * data,
+  rmw_event_callback_t callback, const void * user_data)
+{
+  const rmw_event_type_t event_type = event_data->event_type;
+  rmw_int2dds_cpp::EventState & state =
+    data->event_states[rmw_int2dds_cpp::listener_event_index(event_type)];
+  std::unique_lock<std::mutex> lock(data->event_state_mutex);
+
+  if (callback == nullptr) {
+    state.callback = nullptr;
+    state.user_data = nullptr;
+    return;
+  }
+
+  if (is_matched_event(event_type)) {
+    if (state.total_count_change > 0) {
+      callback(user_data, static_cast<size_t>(state.total_count_change));
+      lock.unlock();
+      CoreCounts current;
+      const bool read_ok = read_core_status(event_data, &current);
+      lock.lock();
+      if (read_ok) {
+        state.total_count = current.total_count;
+        state.current_count = current.current_count;
+      }
+      state.total_count_change = 0;
+      state.current_count_change = 0;
+    }
+  } else {
+    lock.unlock();
+    CoreCounts current;
+    const bool read_ok = read_core_status(event_data, &current);
+    lock.lock();
+    if (read_ok && !state.changed) {
+      adopt_core_counts(state, current);
+    }
+    // LIVELINESS_CHANGED reports alive and not-alive changes together.
+    const int32_t pending = event_type == RMW_EVENT_LIVELINESS_CHANGED ?
+      state.total_count_change + state.current_count_change : state.total_count_change;
+    if (pending > 0) {
+      callback(user_data, static_cast<size_t>(pending));
+      state.total_count_change = 0;
+      state.current_count_change = 0;
+    }
+  }
+
+  state.callback = callback;
+  state.user_data = user_data;
+}
+
+bool
+is_incompatible_type_event(rmw_event_type_t event_type)
+{
+#ifdef RMW_INT2DDS_HAS_INCOMPATIBLE_TYPE_EVENT
+  return event_type == RMW_EVENT_PUBLISHER_INCOMPATIBLE_TYPE ||
+         event_type == RMW_EVENT_SUBSCRIPTION_INCOMPATIBLE_TYPE;
+#else
+  (void)event_type;
+  return false;
+#endif
 }
 
 }  // namespace
@@ -561,13 +700,21 @@ rmw_publisher_event_init(
     return RMW_RET_ERROR;
   }
 
-  Int2DdsStatusCondition * status_condition = ensure_publisher_status_condition(pub_data);
-  if (status_condition == nullptr) {
-    RMW_SET_ERROR_MSG("failed to get publisher status condition");
-    return RMW_RET_ERROR;
+  rmw_ret_t ret = RMW_RET_OK;
+  if (is_incompatible_type_event(event_type)) {
+    // No listener callback reports this status: wait on the writer's
+    // StatusCondition for it.
+    Int2DdsStatusCondition * status_condition = ensure_publisher_status_condition(pub_data);
+    if (status_condition == nullptr) {
+      RMW_SET_ERROR_MSG("failed to get publisher status condition");
+      return RMW_RET_ERROR;
+    }
+    ret = configure_status_condition(status_condition, event_type);
+  } else {
+    // Events are waited on through their event guard. The writer's
+    // StatusCondition is left alone.
+    ret = rmw_int2dds_cpp::enable_publisher_event(pub_data, event_type);
   }
-
-  rmw_ret_t ret = configure_status_condition(status_condition, event_type);
   if (ret != RMW_RET_OK) {
     return ret;
   }
@@ -625,13 +772,20 @@ rmw_subscription_event_init(
     return RMW_RET_ERROR;
   }
 
-  Int2DdsStatusCondition * status_condition = ensure_subscription_status_condition(sub_data);
-  if (status_condition == nullptr) {
-    RMW_SET_ERROR_MSG("failed to get subscription status condition");
-    return RMW_RET_ERROR;
+  rmw_ret_t ret = RMW_RET_OK;
+  if (is_incompatible_type_event(event_type)) {
+    // See rmw_publisher_event_init.
+    Int2DdsStatusCondition * status_condition = ensure_subscription_status_condition(sub_data);
+    if (status_condition == nullptr) {
+      RMW_SET_ERROR_MSG("failed to get subscription status condition");
+      return RMW_RET_ERROR;
+    }
+    ret = configure_status_condition(status_condition, event_type);
+  } else {
+    // See rmw_publisher_event_init. The reader's StatusCondition keeps
+    // DATA_AVAILABLE only, for the subscription's data wait.
+    ret = rmw_int2dds_cpp::enable_subscription_event(sub_data, event_type);
   }
-
-  rmw_ret_t ret = configure_status_condition(status_condition, event_type);
   if (ret != RMW_RET_OK) {
     return ret;
   }
@@ -694,10 +848,18 @@ rmw_take_event(
     return RMW_RET_ERROR;
   }
 
-  bool changed = false;
-  rmw_ret_t rmw_ret = event_data->is_publisher ?
-    take_publisher_event(event_data, event_info, &changed) :
-    take_subscription_event(event_data, event_info, &changed);
+  rmw_ret_t rmw_ret = RMW_RET_OK;
+  if (is_incompatible_type_event(event_data->event_type)) {
+    rmw_ret = take_incompatible_type_event(event_data, event_info);
+  } else if (event_data->is_publisher) {
+    rmw_ret = take_listener_event(
+      event_data, static_cast<rmw_int2dds_cpp::PublisherData *>(event_data->entity_data),
+      event_info);
+  } else {
+    rmw_ret = take_listener_event(
+      event_data, static_cast<rmw_int2dds_cpp::SubscriptionData *>(event_data->entity_data),
+      event_info);
+  }
   if (rmw_ret != RMW_RET_OK) {
     return rmw_ret;
   }
@@ -753,209 +915,47 @@ rmw_event_set_callback(
     RMW_SET_ERROR_MSG("event data is null");
     return RMW_RET_ERROR;
   }
-
-  event_data->callback = callback;
-  event_data->user_data = user_data;
-
-#ifdef RMW_INT2DDS_HAS_MATCHED_EVENT
-  // Matched events are delivered asynchronously by the int2dds listener. Route
-  // the callback to the entity it watches and flush any occurrences that fired
-  // before the callback was registered (rmw semantics: deliver the backlog).
-  if (event_data->event_type == RMW_EVENT_PUBLICATION_MATCHED &&
-    event_data->entity_data != nullptr)
-  {
-    auto * pub_data = static_cast<rmw_int2dds_cpp::PublisherData *>(event_data->entity_data);
-    {
-      std::lock_guard<std::mutex> lock(pub_data->matched_mutex);
-      pub_data->matched_callback = callback;
-      pub_data->matched_user_data = user_data;
-      if (callback != nullptr && pub_data->datawriter != nullptr) {
-        // Reconstruct matches that occurred while no listener was active
-        // (the listener mask is only enabled while a callback is registered).
-        Int2DdsPublicationMatchedStatus matched_status = {};
-        const int32_t total_count =
-          (INT2DDS_RET_OK == int2dds_datawriter_get_publication_matched_status(
-            pub_data->datawriter, &matched_status)) ? matched_status.total_count : 0;
-        if (static_cast<size_t>(total_count) > pub_data->matched_total_seen) {
-          pub_data->matched_unread +=
-            static_cast<size_t>(total_count) - pub_data->matched_total_seen;
-          pub_data->matched_total_seen = static_cast<size_t>(total_count);
-        }
-      }
-      if (callback != nullptr && pub_data->matched_unread > 0) {
-        callback(user_data, pub_data->matched_unread);
-        pub_data->matched_unread = 0;
-      }
-    }
-    // Outside the lock: the refresh helper re-acquires matched_mutex itself.
-    rmw_int2dds_cpp::refresh_publisher_listener(pub_data);
-  } else if (event_data->event_type == RMW_EVENT_SUBSCRIPTION_MATCHED &&  // NOLINT
-    event_data->entity_data != nullptr)
-  {
-    auto * sub_data = static_cast<rmw_int2dds_cpp::SubscriptionData *>(event_data->entity_data);
-    {
-      std::lock_guard<std::mutex> lock(sub_data->matched_mutex);
-      sub_data->matched_callback = callback;
-      sub_data->matched_user_data = user_data;
-      if (callback != nullptr && sub_data->datareader != nullptr) {
-        // See the publisher branch: reconstruct the pre-registration backlog.
-        Int2DdsSubscriptionMatchedStatus matched_status = {};
-        const int32_t total_count =
-          (INT2DDS_RET_OK == int2dds_datareader_get_subscription_matched_status(
-            sub_data->datareader, &matched_status)) ? matched_status.total_count : 0;
-        if (static_cast<size_t>(total_count) > sub_data->matched_total_seen) {
-          sub_data->matched_unread +=
-            static_cast<size_t>(total_count) - sub_data->matched_total_seen;
-          sub_data->matched_total_seen = static_cast<size_t>(total_count);
-        }
-      }
-      if (callback != nullptr && sub_data->matched_unread > 0) {
-        callback(user_data, sub_data->matched_unread);
-        sub_data->matched_unread = 0;
-      }
-    }
-    // Outside the lock: the refresh helper re-acquires matched_mutex itself.
-    rmw_int2dds_cpp::refresh_subscription_listener(sub_data);
-  }
-#endif  // RMW_INT2DDS_HAS_MATCHED_EVENT
-
-  // Route status events delivered by the int2dds listener (attached at entity
-  // creation) to the owning entity's callback slot, flushing the backlog.
-  if (event_data->entity_data != nullptr) {
-    if (event_data->is_publisher) {
-      auto * pub_data = static_cast<rmw_int2dds_cpp::PublisherData *>(event_data->entity_data);
-      rmw_int2dds_cpp::CallbackSlot * slot = nullptr;
-      switch (event_data->event_type) {
-        case RMW_EVENT_OFFERED_DEADLINE_MISSED:
-          slot = &pub_data->offered_deadline_missed_slot;
-          break;
-        case RMW_EVENT_OFFERED_QOS_INCOMPATIBLE:
-          slot = &pub_data->offered_incompatible_qos_slot;
-          break;
-#ifdef RMW_INT2DDS_HAS_INCOMPATIBLE_TYPE_EVENT
-        case RMW_EVENT_PUBLISHER_INCOMPATIBLE_TYPE:
-          slot = &pub_data->offered_incompatible_type_slot;
-          break;
-#endif
-        case RMW_EVENT_LIVELINESS_LOST:
-          slot = &pub_data->liveliness_lost_slot;
-          break;
-        default:
-          break;
-      }
-      if (slot != nullptr) {
-        rmw_int2dds_cpp::set_callback_slot(
-          pub_data->listener_mutex, *slot, callback, user_data);
-        // Seed the deadline backlog from the accumulated status (see subscription
-        // path below). Runs only on on_new_event registration.
-        if (event_data->event_type == RMW_EVENT_OFFERED_DEADLINE_MISSED &&
-          callback != nullptr)
-        {
-          Int2DdsOfferedDeadlineMissedStatus seed{};
-          if (int2dds_datawriter_get_offered_deadline_missed_status(
-              pub_data->datawriter, &seed) == INT2DDS_RET_OK && seed.total_count > 0)
-          {
-            callback(user_data, static_cast<size_t>(seed.total_count));
-          }
-        }
-        if (event_data->event_type == RMW_EVENT_OFFERED_QOS_INCOMPATIBLE &&
-          callback != nullptr)
-        {
-          Int2DdsOfferedIncompatibleQosStatus seed{};
-          if (int2dds_datawriter_get_offered_incompatible_qos_status(
-              pub_data->datawriter, &seed) == INT2DDS_RET_OK && seed.total_count > 0)
-          {
-            callback(user_data, static_cast<size_t>(seed.total_count));
-          }
-        }
-#ifdef RMW_INT2DDS_HAS_INCOMPATIBLE_TYPE_EVENT
-        // Type incompatibility is counted by the core at match time, which can
-        // precede the on_new_event registration. Seed the backlog from the status.
-        if (event_data->event_type == RMW_EVENT_PUBLISHER_INCOMPATIBLE_TYPE &&
-          callback != nullptr)
-        {
-          Int2DdsOfferedIncompatibleTypeStatus seed{};
-          if (int2dds_datawriter_get_offered_incompatible_type_status(
-              pub_data->datawriter, &seed) == INT2DDS_RET_OK && seed.total_count > 0)
-          {
-            callback(user_data, static_cast<size_t>(seed.total_count));
-          }
-        }
-#endif
-        rmw_int2dds_cpp::refresh_publisher_listener(pub_data);
-      }
-    } else {
-      auto * sub_data = static_cast<rmw_int2dds_cpp::SubscriptionData *>(event_data->entity_data);
-      rmw_int2dds_cpp::CallbackSlot * slot = nullptr;
-      switch (event_data->event_type) {
-        case RMW_EVENT_REQUESTED_DEADLINE_MISSED:
-          slot = &sub_data->requested_deadline_missed_slot;
-          break;
-        case RMW_EVENT_REQUESTED_QOS_INCOMPATIBLE:
-          slot = &sub_data->requested_incompatible_qos_slot;
-          break;
-#ifdef RMW_INT2DDS_HAS_INCOMPATIBLE_TYPE_EVENT
-        case RMW_EVENT_SUBSCRIPTION_INCOMPATIBLE_TYPE:
-          slot = &sub_data->requested_incompatible_type_slot;
-          break;
-#endif
-        case RMW_EVENT_MESSAGE_LOST:
-          slot = &sub_data->message_lost_slot;
-          break;
-        case RMW_EVENT_LIVELINESS_CHANGED:
-          slot = &sub_data->liveliness_changed_slot;
-          break;
-        default:
-          break;
-      }
-      if (slot != nullptr) {
-        rmw_int2dds_cpp::set_callback_slot(
-          sub_data->listener_mutex, *slot, callback, user_data);
-        // Deadline misses are counted by the core regardless of the listener mask,
-        // but the listener (and thus the slot backlog) is only attached once a
-        // callback is registered. Seed the backlog from the accumulated status so
-        // misses that occurred before registration are reported. Runs only on
-        // on_new_event registration, so the waitset/take_event path is unaffected.
-        if (event_data->event_type == RMW_EVENT_REQUESTED_DEADLINE_MISSED &&
-          callback != nullptr)
-        {
-          Int2DdsRequestedDeadlineMissedStatus seed{};
-          if (int2dds_datareader_get_requested_deadline_missed_status(
-              sub_data->datareader, &seed) == INT2DDS_RET_OK && seed.total_count > 0)
-          {
-            callback(user_data, static_cast<size_t>(seed.total_count));
-          }
-        }
-        // Same backlog seeding for requested-incompatible-qos: the event fires once
-        // at match time, which can precede the on_new_event registration.
-        if (event_data->event_type == RMW_EVENT_REQUESTED_QOS_INCOMPATIBLE &&
-          callback != nullptr)
-        {
-          Int2DdsRequestedIncompatibleQosStatus seed{};
-          if (int2dds_datareader_get_requested_incompatible_qos_status(
-              sub_data->datareader, &seed) == INT2DDS_RET_OK && seed.total_count > 0)
-          {
-            callback(user_data, static_cast<size_t>(seed.total_count));
-          }
-        }
-#ifdef RMW_INT2DDS_HAS_INCOMPATIBLE_TYPE_EVENT
-        // Same backlog seeding for requested-incompatible-type.
-        if (event_data->event_type == RMW_EVENT_SUBSCRIPTION_INCOMPATIBLE_TYPE &&
-          callback != nullptr)
-        {
-          Int2DdsRequestedIncompatibleTypeStatus seed{};
-          if (int2dds_datareader_get_requested_incompatible_type_status(
-              sub_data->datareader, &seed) == INT2DDS_RET_OK && seed.total_count > 0)
-          {
-            callback(user_data, static_cast<size_t>(seed.total_count));
-          }
-        }
-#endif
-        rmw_int2dds_cpp::refresh_subscription_listener(sub_data);
-      }
-    }
+  if (event_data->entity_data == nullptr) {
+    return RMW_RET_OK;
   }
 
+  if (is_incompatible_type_event(event_data->event_type)) {
+    // No listener reports this status, so a callback only hears of what the
+    // core counted before it was registered.
+    if (callback != nullptr) {
+      if (event_data->is_publisher) {
+        auto * pub_data = static_cast<rmw_int2dds_cpp::PublisherData *>(event_data->entity_data);
+        Int2DdsOfferedIncompatibleTypeStatus seed{};
+        if (pub_data->datawriter != nullptr &&
+          int2dds_datawriter_get_offered_incompatible_type_status(
+            pub_data->datawriter, &seed) == INT2DDS_RET_OK && seed.total_count > 0)
+        {
+          callback(user_data, static_cast<size_t>(seed.total_count));
+        }
+      } else {
+        auto * sub_data =
+          static_cast<rmw_int2dds_cpp::SubscriptionData *>(event_data->entity_data);
+        Int2DdsRequestedIncompatibleTypeStatus seed{};
+        if (sub_data->datareader != nullptr &&
+          int2dds_datareader_get_requested_incompatible_type_status(
+            sub_data->datareader, &seed) == INT2DDS_RET_OK && seed.total_count > 0)
+        {
+          callback(user_data, static_cast<size_t>(seed.total_count));
+        }
+      }
+    }
+    return RMW_RET_OK;
+  }
+
+  if (event_data->is_publisher) {
+    set_listener_event_callback(
+      event_data, static_cast<rmw_int2dds_cpp::PublisherData *>(event_data->entity_data),
+      callback, user_data);
+  } else {
+    set_listener_event_callback(
+      event_data, static_cast<rmw_int2dds_cpp::SubscriptionData *>(event_data->entity_data),
+      callback, user_data);
+  }
   return RMW_RET_OK;
 }
 
