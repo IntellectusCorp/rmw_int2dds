@@ -16,6 +16,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <sstream>
 
 #include "rmw/rmw.h"
@@ -632,14 +633,24 @@ create_subscription_reader(
     return INT2DDS_RET_ERROR;
   }
 
+  // The listener goes in with the create call so a match made while the
+  // reader is created is already counted. A recreated reader starts unmatched.
+  {
+    std::lock_guard<std::mutex> lock(sub_data->matched_count_mutex);
+    sub_data->matched_current = 0;
+  }
+  Int2DdsDataReaderListener reader_listener{};
+  uint32_t reader_listener_mask = 0;
+  rmw_int2dds_cpp::build_subscription_listener(sub_data, &reader_listener, &reader_listener_mask);
+
   Int2DdsRet dds_ret = INT2DDS_RET_ERROR;
   if (sub_data->content_filter_expression.empty()) {
     dds_ret = int2dds_create_datareader(
       context_data->default_subscriber,
       sub_data->topic,
       reader_qos,
-      nullptr,
-      0,
+      &reader_listener,
+      reader_listener_mask,
       &sub_data->datareader);
   } else {
     std::vector<const char *> parameter_ptrs;
@@ -662,8 +673,8 @@ create_subscription_reader(
         context_data->default_subscriber,
         sub_data->content_filtered_topic,
         reader_qos,
-        nullptr,
-        0,
+        &reader_listener,
+        reader_listener_mask,
         &sub_data->datareader);
       if (dds_ret != INT2DDS_RET_OK && sub_data->content_filtered_topic != nullptr) {
         int2dds_delete_contentfilteredtopic(sub_data->content_filtered_topic);
@@ -940,10 +951,6 @@ rmw_create_subscription(
     node_data->subscriptions.push_back(sub_data->gid);
   }
 
-  // Listener starts with only DATA_AVAILABLE, so messages that arrive before a
-  // new-message callback registers are counted; refreshed when callbacks register
-  rmw_int2dds_cpp::refresh_subscription_listener(sub_data);
-
   // Notify graph-change waiters that this subscription was added.
   rmw_int2dds_cpp::trigger_graph_guard_condition(context_data);
 
@@ -1040,6 +1047,9 @@ rmw_destroy_subscription(rmw_node_t * node, rmw_subscription_t * subscription)
     }
     sub_data->events.clear();
   }
+  // As in rmw_destroy_publisher: the reader is deleted and the waitset caches
+  // were cleaned.
+  rmw_int2dds_cpp::delete_event_guards(sub_data->event_states);
 
   delete sub_data;
   rmw_subscription_free(subscription);
@@ -1066,16 +1076,9 @@ rmw_subscription_count_matched_publishers(
     return RMW_RET_ERROR;
   }
 
-  Int2DdsSubscriptionMatchedStatus matched_status = {};
-  Int2DdsRet ret = int2dds_datareader_get_subscription_matched_status(
-    sub_data->datareader, &matched_status);
-  const int32_t current_count = matched_status.current_count;
-  if (ret != INT2DDS_RET_OK) {
-    RMW_SET_ERROR_MSG("failed to get subscription matched status");
-    return RMW_RET_ERROR;
-  }
-
-  *publisher_count = static_cast<size_t>(current_count);
+  // See rmw_publisher_count_matched_subscriptions.
+  std::lock_guard<std::mutex> lock(sub_data->matched_count_mutex);
+  *publisher_count = sub_data->matched_current;
   return RMW_RET_OK;
 }
 
