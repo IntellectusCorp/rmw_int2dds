@@ -113,6 +113,10 @@ waitset_registry_clean_caches()
 void
 waitset_detach_all(WaitSetData * ws_data)
 {
+  for (const auto & entry : ws_data->attached_subscriptions) {
+    data_waiter_remove(entry.second, ws_data->wake_guard);
+  }
+  ws_data->attached_subscriptions.clear();
   for (const auto & entry : ws_data->attached_conditions) {
     int2dds_waitset_detach_statuscondition(ws_data->waitset, entry.first);
   }
@@ -176,6 +180,54 @@ guard_waiters_notify(Int2DdsGuardCondition * guard)
   }
   for (auto * wake_guard : it->second) {
     (void)int2dds_guardcondition_set_trigger_value(wake_guard, true);
+  }
+}
+
+void
+data_waiter_add(
+  SubscriptionData * sub_data, Int2DdsGuardCondition * wake_guard, bool attached_now)
+{
+  if (sub_data == nullptr || wake_guard == nullptr) {
+    return;
+  }
+  std::lock_guard<std::mutex> lock(sub_data->data_waiters_mutex);
+  auto & waiters = sub_data->data_waiters;
+  if (std::find(waiters.begin(), waiters.end(), wake_guard) == waiters.end()) {
+    waiters.push_back(wake_guard);
+  }
+  // Only an attach made now is known to own the core callback; a condition
+  // attached earlier may have had its callback taken by another wait set since.
+  sub_data->data_waiter_owner = attached_now ? wake_guard : nullptr;
+  sub_data->data_waiters_to_wake.store(
+    waiters.size() > 1 || sub_data->data_waiter_owner == nullptr);
+}
+
+void
+data_waiter_remove(SubscriptionData * sub_data, Int2DdsGuardCondition * wake_guard)
+{
+  if (sub_data == nullptr || wake_guard == nullptr) {
+    return;
+  }
+  std::lock_guard<std::mutex> lock(sub_data->data_waiters_mutex);
+  auto & waiters = sub_data->data_waiters;
+  waiters.erase(std::remove(waiters.begin(), waiters.end(), wake_guard), waiters.end());
+  // The core clears the condition's callback on any detach, whoever owned it.
+  sub_data->data_waiter_owner = nullptr;
+  sub_data->data_waiters_to_wake.store(!waiters.empty());
+}
+
+void
+data_waiters_notify(SubscriptionData * sub_data)
+{
+  if (sub_data == nullptr || !sub_data->data_waiters_to_wake.load()) {
+    return;
+  }
+  // Held across the trigger calls, as in guard_waiters_notify.
+  std::lock_guard<std::mutex> lock(sub_data->data_waiters_mutex);
+  for (auto * wake_guard : sub_data->data_waiters) {
+    if (wake_guard != sub_data->data_waiter_owner) {
+      (void)int2dds_guardcondition_set_trigger_value(wake_guard, true);
+    }
   }
 }
 
