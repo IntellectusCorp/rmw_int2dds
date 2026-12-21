@@ -45,6 +45,14 @@ void guard_waiter_add(Int2DdsGuardCondition * guard, Int2DdsGuardCondition * wak
 void guard_waiter_remove(Int2DdsGuardCondition * guard, Int2DdsGuardCondition * wake_guard);
 void guard_waiters_notify(Int2DdsGuardCondition * guard);
 
+// The same for a subscription's StatusCondition, whose DATA_AVAILABLE the
+// subscription's listener reports. attached_now tells whether the wait set has
+// just attached the condition, which makes it the one the core calls back.
+void data_waiter_add(
+  SubscriptionData * sub_data, Int2DdsGuardCondition * wake_guard, bool attached_now);
+void data_waiter_remove(SubscriptionData * sub_data, Int2DdsGuardCondition * wake_guard);
+void data_waiters_notify(SubscriptionData * sub_data);
+
 }  // namespace rmw_int2dds_cpp
 
 #endif  // WAIT__WAITSET_REGISTRY_HPP_
