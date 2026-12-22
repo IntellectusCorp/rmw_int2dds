@@ -69,6 +69,8 @@ int main(int argc, char ** argv)
   const double match_timeout_sec = get_arg_double(argc, argv, "--match-timeout-sec", 15.0);
 
   auto node = std::make_shared<rclcpp::Node>(node_name);
+  rclcpp::executors::SingleThreadedExecutor executor;
+  executor.add_node(node);
   auto pub = node->create_publisher<std_msgs::msg::String>(topic, rclcpp::QoS(1000).reliable());
   rclcpp::WallRate rate(rate_hz);
   const auto match_deadline =
@@ -78,10 +80,10 @@ int main(int argc, char ** argv)
   while (rclcpp::ok() && pub->get_subscription_count() == 0 &&
     std::chrono::steady_clock::now() < match_deadline)
   {
-    rclcpp::spin_some(node);
+    executor.spin_some();
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
   }
-  rclcpp::spin_some(node);
+  executor.spin_some();
   if (pub->get_subscription_count() == 0) {
     std::cerr << "[ERROR] perf latency publisher timed out waiting for subscriber match" <<
       std::endl;

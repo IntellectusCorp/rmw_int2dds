@@ -131,9 +131,11 @@ int main(int argc, char ** argv)
   const double timeout_sec = get_arg_double(argc, argv, "--timeout-sec", 10.0);
 
   auto node = std::make_shared<ReadinessSubscriber>(topic, timeout_sec);
+  rclcpp::executors::SingleThreadedExecutor executor;
+  executor.add_node(node);
 
   while (rclcpp::ok() && !node->done()) {
-    rclcpp::spin_some(node);
+    executor.spin_some();
     node->tick();
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
   }

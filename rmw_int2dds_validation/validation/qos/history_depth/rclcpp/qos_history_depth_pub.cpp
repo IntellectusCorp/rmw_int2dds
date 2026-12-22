@@ -71,6 +71,8 @@ int main(int argc, char ** argv)
 
   rclcpp::init(argc, argv);
   auto node = std::make_shared<rclcpp::Node>("qos_history_depth_pub_cpp");
+  rclcpp::executors::SingleThreadedExecutor executor;
+  executor.add_node(node);
   auto qos = rclcpp::QoS(rclcpp::KeepLast(depth));
   auto publisher = node->create_publisher<std_msgs::msg::String>(topic, qos);
   RCLCPP_INFO(
@@ -87,7 +89,7 @@ int main(int argc, char ** argv)
       matched = true;
       break;
     }
-    rclcpp::spin_some(node);
+    executor.spin_some();
     std::this_thread::sleep_for(400ms);
   }
 
@@ -115,7 +117,7 @@ int main(int argc, char ** argv)
   while (std::chrono::steady_clock::now() < keep_deadline) {
     auto count = publisher->get_subscription_count();
     RCLCPP_INFO(node->get_logger(), "subscriber_count observation: %zu", count);
-    rclcpp::spin_some(node);
+    executor.spin_some();
     std::this_thread::sleep_for(400ms);
   }
   RCLCPP_INFO(node->get_logger(), "publisher keep-alive finished");
