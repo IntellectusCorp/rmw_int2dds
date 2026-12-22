@@ -555,6 +555,9 @@ test_init_and_callback_smoke()
 /// fails with enabled_mask=0x7FFF - verified, so the guard is real rather than
 /// decorative.
 ///
+/// The incompatible type event is used because it is the subscription event that
+/// is still waited on through the StatusCondition.
+///
 /// The null-and-recreate below is exactly what
 /// destroy_subscription_reader_entities does to the handle.
 bool
@@ -574,7 +577,8 @@ test_recreated_event_status_condition_mask()
 
   rmw_event_t event = rmw_get_zero_initialized_event();
   if (!check_ret(
-      rmw_subscription_event_init(&event, ctx.subscription, RMW_EVENT_MESSAGE_LOST),
+      rmw_subscription_event_init(
+        &event, ctx.subscription, RMW_EVENT_SUBSCRIPTION_INCOMPATIBLE_TYPE),
       "rmw_subscription_event_init(recreated_mask)"))
   {
     cleanup_context(ctx);
@@ -627,7 +631,7 @@ test_recreated_event_status_condition_mask()
 
   // Only the event's own status was asked for; the subscription itself was not
   // part of the wait, so DATA_AVAILABLE is not expected either.
-  const uint32_t expected = static_cast<uint32_t>(INT2DDS_STATUS_SAMPLE_LOST);
+  const uint32_t expected = static_cast<uint32_t>(INT2DDS_STATUS_REQUESTED_INCOMPATIBLE_TYPE);
   if ((enabled_mask & ~expected) != 0) {
     std::cerr << "[ERROR] recreated_mask: the recreated status condition is wider than asked for"
               << " enabled_mask=0x" << std::hex << enabled_mask
@@ -637,7 +641,7 @@ test_recreated_event_status_condition_mask()
     return false;
   }
   if ((enabled_mask & expected) != expected) {
-    std::cerr << "[ERROR] recreated_mask: the recreated status condition lost SAMPLE_LOST"
+    std::cerr << "[ERROR] recreated_mask: the recreated status condition lost the event status"
               << " enabled_mask=0x" << std::hex << enabled_mask << std::dec << std::endl;
     ignore_ret(rmw_event_fini(&event));
     cleanup_context(ctx);
@@ -703,15 +707,18 @@ test_message_lost_take_no_event()
   return true;
 }
 
+/// MESSAGE_LOST is reported by the reader listener. Initializing the event must
+/// enable the listener status and create one event guard for rmw_wait, and must
+/// leave the reader's StatusCondition, which the data wait uses, alone.
 bool
-test_message_lost_status_condition_mask()
+test_message_lost_listener_state()
 {
   TestContext ctx;
-  if (!init_context(ctx, "message_lost_mask_pub_node", "message_lost_mask_sub_node")) {
+  if (!init_context(ctx, "message_lost_state_pub_node", "message_lost_state_sub_node")) {
     return false;
   }
 
-  const std::string topic_name = "/event_validation_message_lost_mask";
+  const std::string topic_name = "/event_validation_message_lost_state";
   const rmw_qos_profile_t default_qos = rmw_qos_profile_default;
   if (!create_publisher(ctx, topic_name, default_qos) ||
     !create_subscription(ctx, topic_name, default_qos))
@@ -723,34 +730,26 @@ test_message_lost_status_condition_mask()
   rmw_event_t event = rmw_get_zero_initialized_event();
   if (!check_ret(
       rmw_subscription_event_init(&event, ctx.subscription, RMW_EVENT_MESSAGE_LOST),
-      "rmw_subscription_event_init(message_lost_mask)"))
+      "rmw_subscription_event_init(message_lost_state)"))
   {
     cleanup_context(ctx);
     return false;
   }
 
   auto * sub_data = static_cast<rmw_int2dds_cpp::SubscriptionData *>(ctx.subscription->data);
-  if (sub_data == nullptr || sub_data->status_condition == nullptr) {
-    std::cerr << "[ERROR] message_lost event has no status condition" << std::endl;
-    ignore_ret(rmw_event_fini(&event));
-    cleanup_context(ctx);
-    return false;
+  size_t guard_count = 0;
+  for (const auto & state : sub_data->event_states) {
+    if (state.guard != nullptr) {
+      ++guard_count;
+    }
   }
-
-  uint32_t enabled_mask = 0;
-  const Int2DdsRet ret = int2dds_statuscondition_get_enabled_statuses(
-    sub_data->status_condition, &enabled_mask);
-  if (ret != INT2DDS_RET_OK) {
-    std::cerr << "[ERROR] failed to query message_lost status condition mask ret=" << ret
-              << std::endl;
-    ignore_ret(rmw_event_fini(&event));
-    cleanup_context(ctx);
-    return false;
-  }
-
-  if ((enabled_mask & INT2DDS_STATUS_SAMPLE_LOST) == 0) {
-    std::cerr << "[ERROR] message_lost status condition mask missing SAMPLE_LOST"
-              << " enabled_mask=" << enabled_mask << std::endl;
+  const bool listener_enabled =
+    (sub_data->listener_event_mask & INT2DDS_STATUS_SAMPLE_LOST) != 0;
+  const bool condition_untouched = sub_data->status_condition == nullptr;
+  if (!listener_enabled || guard_count != 1 || !condition_untouched) {
+    std::cerr << "[ERROR] message_lost listener state mismatch: listener_enabled="
+              << listener_enabled << " guard_count=" << guard_count
+              << " condition_untouched=" << condition_untouched << std::endl;
     ignore_ret(rmw_event_fini(&event));
     cleanup_context(ctx);
     return false;
@@ -758,8 +757,7 @@ test_message_lost_status_condition_mask()
 
   ignore_ret(rmw_event_fini(&event));
   cleanup_context(ctx);
-  std::cout << "[OK] message_lost status mask validation passed"
-            << " enabled_mask=" << enabled_mask << std::endl;
+  std::cout << "[OK] message_lost listener state validation passed" << std::endl;
   return true;
 }
 
@@ -1118,7 +1116,7 @@ main()
   const bool success =
     test_support_matrix() &&
     test_init_and_callback_smoke() &&
-    test_message_lost_status_condition_mask() &&
+    test_message_lost_listener_state() &&
     test_recreated_event_status_condition_mask() &&
     test_message_lost_take_no_event() &&
     test_subscription_matched_runtime() &&
