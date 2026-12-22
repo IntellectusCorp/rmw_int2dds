@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <mutex>
 #include <vector>
 
 #include "rmw/rmw.h"
@@ -551,13 +552,17 @@ rmw_create_publisher(
     int2dds_datawriter_qos_set_history(writer_qos, INT2DDS_QOS_HISTORY_KEEP_LAST, depth);
   }
 
-  // Create DataWriter
+  // Create DataWriter. The listener goes in with the create call so a match
+  // made while the writer is created is already counted.
+  Int2DdsDataWriterListener writer_listener{};
+  uint32_t writer_listener_mask = 0;
+  rmw_int2dds_cpp::build_publisher_listener(pub_data, &writer_listener, &writer_listener_mask);
   dds_ret = int2dds_create_datawriter(
     context_data->default_publisher,
     pub_data->topic,
     writer_qos,
-    nullptr,
-    0,
+    &writer_listener,
+    writer_listener_mask,
     &pub_data->datawriter);
   int2dds_datawriter_qos_destroy(writer_qos);
 
@@ -605,9 +610,6 @@ rmw_create_publisher(
     std::lock_guard<std::mutex> lock(node_data->entities_mutex);
     node_data->publishers.push_back(pub_data->gid);
   }
-
-  // Listener starts with an empty mask; refreshed when user callbacks register
-  rmw_int2dds_cpp::refresh_publisher_listener(pub_data);
 
   // Notify graph-change waiters that this publisher was added.
   rmw_int2dds_cpp::trigger_graph_guard_condition(context_data);
@@ -704,6 +706,9 @@ rmw_destroy_publisher(rmw_node_t * node, rmw_publisher_t * publisher)
     }
     pub_data->events.clear();
   }
+  // The writer is deleted, so no listener callback raises the event guards, and
+  // the waitset caches were cleaned, so no wait set has them attached.
+  rmw_int2dds_cpp::delete_event_guards(pub_data->event_states);
 
   delete pub_data;
   rmw_publisher_free(publisher);
@@ -730,16 +735,10 @@ rmw_publisher_count_matched_subscriptions(
     return RMW_RET_ERROR;
   }
 
-  Int2DdsPublicationMatchedStatus matched_status = {};
-  Int2DdsRet ret = int2dds_datawriter_get_publication_matched_status(
-    pub_data->datawriter, &matched_status);
-  const int32_t current_count = matched_status.current_count;
-  if (ret != INT2DDS_RET_OK) {
-    RMW_SET_ERROR_MSG("failed to get publication matched status");
-    return RMW_RET_ERROR;
-  }
-
-  *subscription_count = static_cast<size_t>(current_count);
+  // The matched listener keeps this count. Reading the core status here would
+  // consume the matched event a wait set may be waiting for.
+  std::lock_guard<std::mutex> lock(pub_data->matched_count_mutex);
+  *subscription_count = pub_data->matched_current;
   return RMW_RET_OK;
 }
 

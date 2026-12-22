@@ -40,6 +40,23 @@ void waitset_detach_all(WaitSetData * ws_data);
 // destroys them while another executor thread is still scanning that set.
 void waitset_registry_retire_guard(GuardConditionData * gc_data);
 
+// A core guard condition calls back only the wait set that attached it last,
+// so a guard waited on by two wait sets would wake just one of them. Every
+// wait set therefore owns a private wake guard, registered here against each
+// guard it waits on, and every place that raises a guard calls
+// guard_waiters_notify so all of those wait sets wake.
+void guard_waiter_add(Int2DdsGuardCondition * guard, Int2DdsGuardCondition * wake_guard);
+void guard_waiter_remove(Int2DdsGuardCondition * guard, Int2DdsGuardCondition * wake_guard);
+void guard_waiters_notify(Int2DdsGuardCondition * guard);
+
+// The same for a subscription's StatusCondition, whose DATA_AVAILABLE the
+// subscription's listener reports. attached_now tells whether the wait set has
+// just attached the condition, which makes it the one the core calls back.
+void data_waiter_add(
+  SubscriptionData * sub_data, Int2DdsGuardCondition * wake_guard, bool attached_now);
+void data_waiter_remove(SubscriptionData * sub_data, Int2DdsGuardCondition * wake_guard);
+void data_waiters_notify(SubscriptionData * sub_data);
+
 }  // namespace rmw_int2dds_cpp
 
 #endif  // WAIT__WAITSET_REGISTRY_HPP_
