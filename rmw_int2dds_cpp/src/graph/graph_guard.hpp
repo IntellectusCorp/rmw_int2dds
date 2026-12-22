@@ -17,6 +17,7 @@
 
 #include "int2dds-ffi.h"  // NOLINT(build/include_subdir): vendored FFI header
 #include "rmw_int2dds_cpp/types.hpp"
+#include "../wait/waitset_registry.hpp"  // NOLINT(build/include)
 
 namespace rmw_int2dds_cpp
 {
@@ -30,6 +31,7 @@ inline void trigger_graph_guard_condition(ContextData * context_data)
   (void)int2dds_guardcondition_set_trigger_value(
     context_data->graph_guard_condition,
     true);
+  guard_waiters_notify(context_data->graph_guard_condition);
 }
 
 }  // namespace rmw_int2dds_cpp
