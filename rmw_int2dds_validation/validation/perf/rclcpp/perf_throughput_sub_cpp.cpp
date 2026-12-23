@@ -74,7 +74,7 @@ public:
     sub_ = create_subscription<std_msgs::msg::String>(
       topic,
       rclcpp::QoS(1000).reliable(),
-      [this](const std_msgs::msg::String::SharedPtr msg) {on_message(*msg);});
+      [this](const std_msgs::msg::String::ConstSharedPtr msg) {on_message(*msg);});
     watchdog_timer_ = create_wall_timer(
       std::chrono::milliseconds(10),
       [this]() {on_watchdog_tick();});

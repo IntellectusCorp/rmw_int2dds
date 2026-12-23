@@ -63,7 +63,7 @@ public:
     sub_ = create_subscription<std_msgs::msg::String>(
       topic,
       rclcpp::QoS(10).reliable(),
-      [this](const std_msgs::msg::String::SharedPtr msg) {on_message(*msg);});
+      [this](const std_msgs::msg::String::ConstSharedPtr msg) {on_message(*msg);});
   }
 
   bool done() const

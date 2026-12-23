@@ -80,7 +80,7 @@ public:
     subscription_ = create_subscription<std_msgs::msg::String>(
       topic,
       qos,
-      [this](const std_msgs::msg::String::SharedPtr msg) {
+      [this](const std_msgs::msg::String::ConstSharedPtr msg) {
         received_messages_.push_back(msg->data);
         RCLCPP_INFO(get_logger(), "subscriber heard: %s", msg->data.c_str());
       },

@@ -56,7 +56,7 @@ int main(int argc, char ** argv)
 
   auto pub = node->create_publisher<diagnostic_msgs::msg::KeyValue>("dyn_take_topic", qos);
   auto sub = node->create_subscription<diagnostic_msgs::msg::KeyValue>(
-    "dyn_take_topic", qos, [](diagnostic_msgs::msg::KeyValue::SharedPtr) {});
+    "dyn_take_topic", qos, [](diagnostic_msgs::msg::KeyValue::ConstSharedPtr) {});
 
   // Wait for the publisher and subscription to match before publishing.
   auto match_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);

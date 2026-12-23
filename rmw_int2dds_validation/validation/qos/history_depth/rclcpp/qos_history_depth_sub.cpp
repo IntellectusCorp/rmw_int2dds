@@ -77,7 +77,7 @@ int main(int argc, char ** argv)
   auto subscription = node->create_subscription<std_msgs::msg::String>(
     topic,
     qos,
-    [&received, node](std_msgs::msg::String::SharedPtr msg) {
+    [&received, node](std_msgs::msg::String::ConstSharedPtr msg) {
       received.push_back({msg->data, std::chrono::steady_clock::now()});
       RCLCPP_INFO(node->get_logger(), "received: %s", msg->data.c_str());
     });

@@ -49,7 +49,7 @@ int main(int argc, char ** argv)
 
   auto pub = node->create_publisher<std_msgs::msg::Int32>("take_seq_topic", qos);
   auto sub = node->create_subscription<std_msgs::msg::Int32>(
-    "take_seq_topic", qos, [](std_msgs::msg::Int32::SharedPtr) {});
+    "take_seq_topic", qos, [](std_msgs::msg::Int32::ConstSharedPtr) {});
 
   auto match_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
   while (pub->get_subscription_count() < 1 &&

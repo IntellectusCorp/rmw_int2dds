@@ -117,7 +117,7 @@ int main(int argc, char ** argv)
   auto subscription = subscriber_node->create_subscription<std_msgs::msg::Int32>(
     "/cft_demo",
     qos,
-    [&received](const std_msgs::msg::Int32::SharedPtr message) {
+    [&received](const std_msgs::msg::Int32::ConstSharedPtr message) {
       received.push_back(message->data);
     },
     subscription_options);
