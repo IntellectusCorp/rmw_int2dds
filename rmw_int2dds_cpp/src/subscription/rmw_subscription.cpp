@@ -866,7 +866,7 @@ rmw_create_subscription(
         context_data->participant,
         dds_topic_name.c_str(),
         dds_type_name.c_str(),
-        rmw_int2dds_cpp::INT2DDS_EXTENSIBILITY_MUTABLE,
+        rmw_int2dds_cpp::INT2DDS_EXTENSIBILITY_FINAL,
         nullptr,
         descriptors.name_ptrs.data(),
         descriptors.types.data(),
