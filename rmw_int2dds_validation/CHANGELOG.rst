@@ -2,6 +2,11 @@
 Changelog for package rmw_int2dds_validation
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+1.0.2 (2026-12-29)
+------------------
+* Replace the removed ``rclcpp::spin_some`` calls with an executor.
+* Contributors: Intellectus Corp.
+
 1.0.1 (2026-11-03)
 ------------------
 * No source changes; released in lockstep with ``rmw_int2dds_cpp``.
