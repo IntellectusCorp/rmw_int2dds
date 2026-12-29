@@ -2,13 +2,27 @@
 Changelog for package rmw_int2dds_cpp
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Forthcoming
------------
+1.0.2 (2026-12-29)
+------------------
+* Build against int2DDS FFI 1.0.2, up from 1.0.1. No FFI entry point changed,
+  and the library soname stays ``libint2dds_ffi.so.1``.
 * Keep the wait readiness check non-consuming for
   ``ignore_local_publications`` subscriptions. It used to read and take the
   front samples to drop same-node ones; the read marked samples as read, so
   the following take removed a remote sample instead or left it unread, and
   remote data was lost. Same-node samples are now dropped only on take.
+* Skip the event status check before a blocking ``rmw_wait``; the check after
+  the wait already covers it.
+* Report the messages that arrive before the new-message callback is set.
+* Return ``RMW_RET_TIMEOUT`` from ``rmw_wait`` when a wait with a timeout ends
+  with nothing ready.
+* Wake every wait set that waits on a triggered guard condition, not only the
+  last one attached.
+* Keep the status of each event in the rmw layer instead of reading the
+  int2DDS status flags, so an event is no longer missed.
+* Create content-filtered topics with final extensibility, which the filter
+  needs from int2DDS FFI 1.0.2 on.
+* Contributors: Intellectus Corp.
 
 1.0.1 (2026-11-03)
 ------------------
