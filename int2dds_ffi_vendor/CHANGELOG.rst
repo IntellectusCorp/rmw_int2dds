@@ -2,6 +2,15 @@
 Changelog for package int2dds_ffi_vendor
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+1.0.2 (2026-12-29)
+------------------
+* Vendor the int2DDS FFI 1.0.2 release assets in place of 1.0.1. The libraries
+  are a fresh build, so the sha256 of every artifact moved. ``int2dds-ffi.h``
+  gains the ``INT2DDS_PRODUCT_VERSION`` macro; no entry point changed.
+* The soname is unchanged at ``libint2dds_ffi.so.1``, and so is the glibc
+  floor (2.28 on x86_64, aarch64 and armhf).
+* Contributors: Intellectus Corp.
+
 1.0.1 (2026-11-03)
 ------------------
 * Vendor the int2DDS FFI 1.0.1 release assets in place of 1.0.0. The libraries
